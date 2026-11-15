@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass
 
@@ -46,6 +47,58 @@ def parse_package_list(output: str) -> list[str]:
         for line in output.splitlines()
         if line.strip().startswith("package:")
     ]
+
+
+def parse_battery(output: str) -> dict[str, str]:
+    """解析 `dumpsys battery` 的 `key: value` 行（跳过无值的标题行）。"""
+    info: dict[str, str] = {}
+    for line in output.splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip() and value.strip():
+            info[key.strip()] = value.strip()
+    return info
+
+
+BATTERY_STATUS_NAMES = {
+    "1": "unknown",
+    "2": "charging",
+    "3": "discharging",
+    "4": "not-charging",
+    "5": "full",
+}
+
+
+def parse_screen_size(output: str) -> dict[str, int]:
+    """解析 `wm size` 输出（Physical size: WxH，可能带 Override size）。"""
+    out: dict[str, int] = {}
+    for line in output.splitlines():
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        m = re.match(r"(\d+)x(\d+)", value.strip())
+        if not m:
+            continue
+        w, h = int(m.group(1)), int(m.group(2))
+        if key.strip().lower().startswith("override"):
+            out["override_width"], out["override_height"] = w, h
+        else:
+            out["width"], out["height"] = w, h
+    return out
+
+
+def parse_df(output: str, mount: str = "/data") -> dict[str, str]:
+    """解析 `df -h <mount>` 表格行，取容量列（Filesystem/Size/Used/Avail/Use%）。"""
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) >= 6 and parts[5] == mount:
+            return {
+                "filesystem": parts[0],
+                "total": parts[1],
+                "used": parts[2],
+                "available": parts[3],
+                "use_percent": parts[4],
+            }
+    return {}
 
 
 class Adb:
@@ -153,6 +206,28 @@ class Adb:
         for prop in props:
             info[prop.split(".")[-1]] = self.shell(f"getprop {prop}", serial).strip()
         return info
+
+    def battery(self, serial: str | None = None) -> dict[str, str | int]:
+        """电池状态：level（按 scale 归一为 0-100 百分比）与 status（可读名称）。"""
+        raw = parse_battery(self.shell("dumpsys battery", serial))
+        out: dict[str, str | int] = {}
+        try:
+            level = int(raw.get("level", ""))
+            scale = int(raw.get("scale", "")) or 100
+            out["level"] = round(level / scale * 100)
+        except ValueError:
+            pass
+        status = raw.get("status", "")
+        out["status"] = BATTERY_STATUS_NAMES.get(status, status)
+        return out
+
+    def screen_size(self, serial: str | None = None) -> dict[str, int]:
+        """屏幕分辨率（wm size）：width/height，设置过显示大小则另有 override_*。"""
+        return parse_screen_size(self.shell("wm size", serial))
+
+    def storage(self, serial: str | None = None) -> dict[str, str]:
+        """/data 分区容量（df -h 可读格式）：total/used/available/use_percent。"""
+        return parse_df(self.shell("df -h /data", serial), "/data")
 
 
 def shq(value: str) -> str:

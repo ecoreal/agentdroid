@@ -39,6 +39,24 @@ def device_info(serial: str | None = None) -> dict[str, str]:
 
 
 @mcp.tool()
+def battery(serial: str | None = None) -> dict[str, str | int]:
+    """Get battery status: level (0-100 percent) and charging status name."""
+    return adb.battery(serial)
+
+
+@mcp.tool()
+def screen_size(serial: str | None = None) -> dict[str, int]:
+    """Get screen resolution (width/height, plus override_width/override_height if set)."""
+    return adb.screen_size(serial)
+
+
+@mcp.tool()
+def storage(serial: str | None = None) -> dict[str, str]:
+    """Get /data partition storage usage: total/used/available (human-readable) and use_percent."""
+    return adb.storage(serial)
+
+
+@mcp.tool()
 def screenshot(serial: str | None = None) -> Image:
     """Capture the device screen and return it as a PNG image."""
     png = adb.screenshot(serial)

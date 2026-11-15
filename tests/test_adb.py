@@ -7,13 +7,46 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 
-from agentdroid.adb import Adb, AdbError, parse_devices, parse_package_list, shq  # noqa: E402
+from agentdroid.adb import (  # noqa: E402
+    Adb,
+    AdbError,
+    parse_battery,
+    parse_devices,
+    parse_df,
+    parse_package_list,
+    parse_screen_size,
+    shq,
+)
 
 DEVICES_OUT = """List of devices attached
 * daemon not running; starting now at tcp:5037
 ABC123               device product:walleye model:Pixel_2 device:walleye
 EMU5554              offline
 X9                   unauthorized transport_id:1
+"""
+
+BATTERY_OUT = """Current Battery Service state:
+  AC powered: false
+  USB powered: true
+  Wireless powered: false
+  Max charging current: 500000
+  Charge counter: 2340000
+  status: 2
+  health: 2
+  present: true
+  level: 67
+  scale: 100
+  voltage: 4123
+  temperature: 280
+  technology: Li-poly
+"""
+
+WM_SIZE_OUT = """Physical size: 1080x2340
+Override size: 1080x2160
+"""
+
+DF_OUT = """Filesystem               Size Used Avail Use% Mounted on
+/dev/block/dm-9          116G  42G   74G  37% /data
 """
 
 
@@ -48,6 +81,27 @@ class ParseTests(unittest.TestCase):
     def test_shell_quote(self):
         self.assertEqual(shq("it's"), "'it'\\''s'")
         self.assertEqual(shq("plain"), "'plain'")
+
+    def test_parse_battery_skips_header_lines(self):
+        info = parse_battery(BATTERY_OUT)
+        self.assertEqual(info["level"], "67")
+        self.assertEqual(info["status"], "2")
+        self.assertEqual(info["technology"], "Li-poly")
+        self.assertNotIn("Current Battery Service state", info)
+
+    def test_parse_screen_size_physical_and_override(self):
+        size = parse_screen_size(WM_SIZE_OUT)
+        self.assertEqual(size, {
+            "width": 1080, "height": 2340,
+            "override_width": 1080, "override_height": 2160,
+        })
+
+    def test_parse_df_takes_mount_row_not_header(self):
+        st = parse_df(DF_OUT, "/data")
+        self.assertEqual(st["filesystem"], "/dev/block/dm-9")
+        self.assertEqual(st["total"], "116G")
+        self.assertEqual(st["available"], "74G")
+        self.assertEqual(parse_df("no matching row\n", "/data"), {})
 
 
 class AdbTests(unittest.TestCase):
@@ -116,6 +170,38 @@ class AdbTests(unittest.TestCase):
         })
         info = adb.device_info("ABC123")
         self.assertEqual(info, {"model": "Pixel 2", "release": "13", "sdk": "33", "serialno": "ABC123"})
+
+    def test_battery_parses_level_and_status(self):
+        adb, runner = self.make({
+            "devices -l": DEVICES_OUT,
+            "dumpsys battery": BATTERY_OUT,
+        })
+        info = adb.battery("ABC123")
+        self.assertEqual(info["level"], 67)
+        self.assertEqual(info["status"], "charging")
+        self.assertIn("dumpsys battery", " ".join(runner.calls[-1]))
+
+    def test_battery_garbage_output_degrades_gracefully(self):
+        adb, _ = self.make({"devices -l": DEVICES_OUT, "dumpsys battery": "weird output\n"})
+        info = adb.battery("ABC123")
+        self.assertEqual(info, {"status": ""})
+
+    def test_screen_size_parses_wm_size(self):
+        adb, runner = self.make({"devices -l": DEVICES_OUT, "wm size": WM_SIZE_OUT})
+        size = adb.screen_size("ABC123")
+        self.assertEqual(size["width"], 1080)
+        self.assertEqual(size["height"], 2340)
+        self.assertEqual(size["override_height"], 2160)
+        self.assertIn("wm size", " ".join(runner.calls[-1]))
+
+    def test_storage_parses_df(self):
+        adb, runner = self.make({"devices -l": DEVICES_OUT, "df -h /data": DF_OUT})
+        st = adb.storage("ABC123")
+        self.assertEqual(st["total"], "116G")
+        self.assertEqual(st["used"], "42G")
+        self.assertEqual(st["available"], "74G")
+        self.assertEqual(st["use_percent"], "37%")
+        self.assertIn("df -h /data", " ".join(runner.calls[-1]))
 
 
 class ServerImportTests(unittest.TestCase):
