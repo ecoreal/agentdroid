@@ -1,0 +1,19 @@
+[project]
+name = "agentdroid"
+version = "0.1.0"
+description = "MCP server: let coding agents safely control Android devices via adb (screenshot, install, files, UI input; raw shell opt-in)"
+authors = [{ name = "Jiahui Li" }]
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["mcp>=1.2"]
+
+[project.scripts]
+agentdroid = "agentdroid.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
